@@ -1,0 +1,5 @@
+/target
+/.env
+*.keypair
+id.json
+!Cargo.lock

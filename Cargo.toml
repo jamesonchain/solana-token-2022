@@ -1,0 +1,7 @@
+[package]
+name = "token_2022_remittance"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+spl-token-2022 = "=11.0.0"
