@@ -1,5 +1,6 @@
 use {
     solana_pubkey::Pubkey,
+    solana_zk_sdk::encryption::pod::elgamal::PodElGamalPubkey,
     spl_token_2022::{
         extension::{
             default_account_state::instruction::initialize_default_account_state,
@@ -8,9 +9,14 @@ use {
             BaseStateWithExtensions, ExtensionType, StateWithExtensions,
         },
         instruction::{
-            initialize_account3, initialize_mint2, initialize_mint_close_authority, thaw_account,
+            initialize_account3, initialize_mint2, initialize_mint_close_authority,
+            initialize_permanent_delegate, thaw_account,
         },
         state::{Account, AccountState, Mint},
+    },
+    spl_token_2022_interface::extension::{
+        confidential_transfer::instruction as confidential_transfer_instruction,
+        confidential_transfer_fee::instruction as confidential_fee_instruction,
     },
     spl_token_metadata_interface::{instruction as metadata_instruction, state::TokenMetadata},
     std::error::Error,
@@ -36,13 +42,83 @@ pub fn standard_mint_setup(
     fee_authority: &Pubkey,
     metadata_update_authority: &Pubkey,
 ) -> Result<MintSetup, Box<dyn Error>> {
+    build_mint_setup(
+        mint,
+        mint_authority,
+        freeze_authority,
+        close_authority,
+        fee_authority,
+        metadata_update_authority,
+        &[],
+        Vec::new(),
+    )
+}
+
+/// Builds the remittance mint with seizure authority and manual confidential approval.
+pub fn confidential_mint_setup(
+    mint: &Pubkey,
+    mint_authority: &Pubkey,
+    freeze_authority: &Pubkey,
+    close_authority: &Pubkey,
+    fee_authority: &Pubkey,
+    metadata_update_authority: &Pubkey,
+    permanent_delegate: &Pubkey,
+    confidential_authority: &Pubkey,
+    fee_authority_elgamal_pubkey: &PodElGamalPubkey,
+) -> Result<MintSetup, Box<dyn Error>> {
     let token_program_id = spl_token_2022::id();
-    let extension_types = [
+    let additional_extension_types = [
+        ExtensionType::PermanentDelegate,
+        ExtensionType::ConfidentialTransferMint,
+        ExtensionType::ConfidentialTransferFeeConfig,
+    ];
+    let additional_initializers = vec![
+        initialize_permanent_delegate(&token_program_id, mint, permanent_delegate)?,
+        confidential_fee_instruction::initialize_confidential_transfer_fee_config(
+            &token_program_id,
+            mint,
+            Some(*fee_authority),
+            fee_authority_elgamal_pubkey,
+        )?,
+        confidential_transfer_instruction::initialize_mint(
+            &token_program_id,
+            mint,
+            Some(*confidential_authority),
+            false,
+            None,
+        )?,
+    ];
+
+    build_mint_setup(
+        mint,
+        mint_authority,
+        freeze_authority,
+        close_authority,
+        fee_authority,
+        metadata_update_authority,
+        &additional_extension_types,
+        additional_initializers,
+    )
+}
+
+fn build_mint_setup(
+    mint: &Pubkey,
+    mint_authority: &Pubkey,
+    freeze_authority: &Pubkey,
+    close_authority: &Pubkey,
+    fee_authority: &Pubkey,
+    metadata_update_authority: &Pubkey,
+    additional_extension_types: &[ExtensionType],
+    additional_initializers: Vec<solana_instruction::Instruction>,
+) -> Result<MintSetup, Box<dyn Error>> {
+    let token_program_id = spl_token_2022::id();
+    let mut extension_types = vec![
         ExtensionType::TransferFeeConfig,
         ExtensionType::MetadataPointer,
         ExtensionType::DefaultAccountState,
         ExtensionType::MintCloseAuthority,
     ];
+    extension_types.extend_from_slice(additional_extension_types);
 
     // The metadata extension has variable length, so size its TLV entry separately.
     let metadata = TokenMetadata {
@@ -89,6 +165,7 @@ pub fn standard_mint_setup(
         mint,
         Some(close_authority),
     )?);
+    instructions.extend(additional_initializers);
     instructions.push(initialize_mint2(
         &token_program_id,
         mint,
@@ -125,6 +202,25 @@ pub fn token_account_setup(
     let token_program_id = spl_token_2022::id();
     let account_space =
         ExtensionType::try_calculate_account_len::<Account>(&[ExtensionType::TransferFeeAmount])?;
+
+    Ok((
+        account_space,
+        initialize_account3(&token_program_id, account, mint, owner)?,
+    ))
+}
+
+/// Builds an account with the extensions required by confidential transfers and fees.
+pub fn confidential_token_account_setup(
+    account: &Pubkey,
+    mint: &Pubkey,
+    owner: &Pubkey,
+) -> Result<(usize, solana_instruction::Instruction), Box<dyn Error>> {
+    let token_program_id = spl_token_2022::id();
+    let account_space = ExtensionType::try_calculate_account_len::<Account>(&[
+        ExtensionType::TransferFeeAmount,
+        ExtensionType::ConfidentialTransferAccount,
+        ExtensionType::ConfidentialTransferFeeAmount,
+    ])?;
 
     Ok((
         account_space,

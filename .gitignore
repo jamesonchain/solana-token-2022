@@ -1,4 +1,5 @@
 /target
+/programs/token-2022-zk/target
 /.env
 *.keypair
 id.json

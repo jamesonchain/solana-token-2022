@@ -6,16 +6,27 @@ edition = "2021"
 [dependencies]
 solana-clock = "3.0.0"
 solana-instruction = "3.0.0"
+solana-keypair = "=3.1.0"
 solana-pubkey = "3.0.0"
 solana-system-interface = { version = "3.0.0", features = ["bincode"] }
 spl-token-2022 = "=10.0.0"
+spl-token-2022-interface = "=2.1.0"
 spl-token-metadata-interface = "=0.8.0"
-
-[dev-dependencies]
-litesvm = "=0.9.1"
-solana-keypair = "=3.1.0"
-solana-signer = "=3.0.0"
-solana-transaction = "3.0.0"
 spl-token-confidential-transfer-proof-extraction = "=0.5.1"
 spl-token-confidential-transfer-proof-generation = "=0.5.1"
+solana-signer = "=3.0.0"
 solana-zk-sdk = "=4.0.0"
+
+[dev-dependencies]
+solana-compute-budget-interface = "=3.0.0"
+litesvm = "=0.9.1"
+solana-rpc-client = "=3.1.10"
+solana-signature = "=3.1.0"
+solana-transaction = "3.0.0"
+base64 = "=0.23.1"
+serde_json = "1.0"
+
+[workspace]
+members = ["programs/token-2022-zk"]
+default-members = ["."]
+resolver = "2"
