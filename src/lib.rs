@@ -5,6 +5,8 @@ pub fn token_2022_program_id() -> String {
     spl_token_2022::id().to_string()
 }
 
+pub mod mint;
+
 #[cfg(test)]
 mod tests {
     use super::token_2022_program_id;
