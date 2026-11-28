@@ -42,7 +42,9 @@ const MAX_PENDING_CREDITS: u64 = 65_536;
 
 pub struct ProofContextSetup {
     pub context_account: Keypair,
+    pub proof_account: Keypair,
     pub account_space: usize,
+    pub proof_instruction_type: ProofInstruction,
     pub verify_instruction: Instruction,
 }
 
@@ -344,6 +346,8 @@ pub fn withdraw_confidential_tokens(
     let decryptable_balance = confidential_transfer::DecryptableBalance::from(new_balance);
     let equality_context = Keypair::new();
     let range_context = Keypair::new();
+    let equality_proof_account = Keypair::new();
+    let range_proof_account = Keypair::new();
     let equality_pubkey = equality_context.pubkey();
     let range_pubkey = range_context.pubkey();
     let context_authority = owner.pubkey();
@@ -352,7 +356,9 @@ pub fn withdraw_confidential_tokens(
     let proof_contexts = vec![
         ProofContextSetup {
             context_account: equality_context,
+            proof_account: equality_proof_account,
             account_space: size_of::<ProofContextState<CiphertextCommitmentEqualityProofContext>>(),
+            proof_instruction_type: ProofInstruction::VerifyCiphertextCommitmentEquality,
             verify_instruction: ProofInstruction::VerifyCiphertextCommitmentEquality
                 .encode_verify_proof(
                     Some(ContextStateInfo {
@@ -364,7 +370,9 @@ pub fn withdraw_confidential_tokens(
         },
         ProofContextSetup {
             context_account: range_context,
+            proof_account: range_proof_account,
             account_space: size_of::<ProofContextState<BatchedRangeProofContext>>(),
+            proof_instruction_type: ProofInstruction::VerifyBatchedRangeProofU64,
             verify_instruction: ProofInstruction::VerifyBatchedRangeProofU64.encode_verify_proof(
                 Some(ContextStateInfo {
                     context_state_account: &range_pubkey,

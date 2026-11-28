@@ -22,6 +22,10 @@ Task 6 contains ConfigureAccount, DepositConfidentialTokens, ApplyPendingBalance
 
 Task 7 is explained in What I learned below.
 
+## Verified status
+
+Tasks 1 through 7 pass in the release confidential lifecycle test and the fast tests. The test uses real proofs and closes every proof context after use.
+
 ## Build and test
 
 Build the project with:
@@ -30,19 +34,21 @@ Build the project with:
 cargo build
 ```
 
-Run the fast tests with:
+Run the tests with:
 
 ```text
-cargo test --lib --test mint_and_fee --test litesvm_proof_support
+cargo test
 ```
 
 The full confidential lifecycle test uses solana test validator and the custom proof enabled Token 2022 program:
 
 ```text
-cargo test --test confidential_lifecycle -- --nocapture
+cargo test
 ```
 
-The custom SBF program builds and a standalone validator starts. In this run, the full lifecycle test did not finish within the bounded run, so it is not claimed as passing.
+The custom SBF program builds and a standalone validator starts. The full lifecycle test passes with real proofs and separate context cleanup transactions.
+
+The proofs are sent in separate transactions because Solana has a strict transaction size limit.
 
 ## What I learned
 

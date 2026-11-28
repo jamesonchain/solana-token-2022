@@ -307,10 +307,24 @@ fn send(
     instructions: &[solana_instruction::Instruction],
     signers: &[&Keypair],
 ) {
+    // Keep only the supplied keypairs that this transaction actually marks as signers.
+    let required_signers: Vec<&Keypair> = signers
+        .iter()
+        .copied()
+        .filter(|signer| {
+            signer.pubkey() == payer.pubkey()
+                || instructions.iter().any(|instruction| {
+                    instruction
+                        .accounts
+                        .iter()
+                        .any(|account| account.is_signer && account.pubkey == signer.pubkey())
+                })
+        })
+        .collect();
     let transaction = Transaction::new_signed_with_payer(
         instructions,
         Some(&payer.pubkey()),
-        signers,
+        &required_signers,
         client.get_latest_blockhash().unwrap(),
     );
     let signature = client.send_transaction(&transaction).unwrap();
@@ -365,7 +379,8 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
         &fee_authority_elgamal_pubkey,
     )
     .unwrap();
-    let mut mint_instructions = vec![system_instruction::create_account(
+    // Create the uninitialized mint account first so the setup transactions stay small.
+    let create_mint = system_instruction::create_account(
         &payer.pubkey(),
         &mint.pubkey(),
         client
@@ -373,14 +388,24 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
             .unwrap(),
         mint_setup.account_space as u64,
         &spl_token_2022::id(),
-    )];
-    mint_instructions.extend(mint_setup.instructions);
+    );
     send(
         &client,
         &payer,
-        &mint_instructions,
-        &[&payer, &mint, &mint_authority],
+        &[create_mint],
+        &[&payer, &mint],
     );
+
+    // Initialize each extension before InitializeMint, one small transaction at a time.
+    for (index, instruction) in mint_setup.instructions.into_iter().enumerate() {
+        // Only InitializeMint and metadata initialization need the mint authority signature.
+        let signers: Vec<&Keypair> = if index >= 7 {
+            vec![&payer, &mint_authority]
+        } else {
+            vec![&payer]
+        };
+        send(&client, &payer, &[instruction], &signers);
+    }
 
     let mint_data = client.get_account(&mint.pubkey()).unwrap().data;
     let mint_state = StateWithExtensions::<Mint>::unpack(&mint_data).unwrap();
@@ -412,54 +437,57 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
         confidential_token_account_setup(&bob_account.pubkey(), &mint.pubkey(), &bob.pubkey())
             .unwrap();
     assert_eq!(alice_space, bob_space);
+    // Create and initialize each confidential account in its own small transaction.
     send(
         &client,
         &payer,
-        &[
-            system_instruction::create_account(
-                &payer.pubkey(),
-                &alice_account.pubkey(),
-                client
-                    .get_minimum_balance_for_rent_exemption(alice_space)
-                    .unwrap(),
-                alice_space as u64,
-                &spl_token_2022::id(),
-            ),
-            system_instruction::create_account(
-                &payer.pubkey(),
-                &bob_account.pubkey(),
-                client
-                    .get_minimum_balance_for_rent_exemption(bob_space)
-                    .unwrap(),
-                bob_space as u64,
-                &spl_token_2022::id(),
-            ),
-            alice_init,
-            bob_init,
-        ],
-        &[&payer, &alice_account, &bob_account],
+        &[system_instruction::create_account(
+            &payer.pubkey(),
+            &alice_account.pubkey(),
+            client
+                .get_minimum_balance_for_rent_exemption(alice_space)
+                .unwrap(),
+            alice_space as u64,
+            &spl_token_2022::id(),
+        )],
+        &[&payer, &alice_account],
     );
+    send(
+        &client,
+        &payer,
+        &[alice_init],
+        &[&payer],
+    );
+    send(
+        &client,
+        &payer,
+        &[system_instruction::create_account(
+            &payer.pubkey(),
+            &bob_account.pubkey(),
+            client
+                .get_minimum_balance_for_rent_exemption(bob_space)
+                .unwrap(),
+            bob_space as u64,
+            &spl_token_2022::id(),
+        )],
+        &[&payer, &bob_account],
+    );
+    send(&client, &payer, &[bob_init], &[&payer]);
 
     // KYC clears each default frozen account separately.
-    send(
-        &client,
-        &payer,
-        &[
-            thaw_account_after_kyc(
-                &alice_account.pubkey(),
+    for account in [&alice_account, &bob_account] {
+        send(
+            &client,
+            &payer,
+            &[thaw_account_after_kyc(
+                &account.pubkey(),
                 &mint.pubkey(),
                 &freeze_authority.pubkey(),
             )
-            .unwrap(),
-            thaw_account_after_kyc(
-                &bob_account.pubkey(),
-                &mint.pubkey(),
-                &freeze_authority.pubkey(),
-            )
-            .unwrap(),
-        ],
-        &[&payer, &freeze_authority],
-    );
+            .unwrap()],
+            &[&payer, &freeze_authority],
+        );
+    }
     assert_eq!(
         read_token_account(&client.get_account(&alice_account.pubkey()).unwrap().data)
             .unwrap()
@@ -484,25 +512,19 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
     let bob_configure =
         configure_confidential_account(&bob_account.pubkey(), &mint.pubkey(), &bob).unwrap();
     send(&client, &payer, &bob_configure, &[&payer, &bob]);
-    send(
-        &client,
-        &payer,
-        &[
-            approve_confidential_account(
-                &alice_account.pubkey(),
+    for account in [&alice_account, &bob_account] {
+        send(
+            &client,
+            &payer,
+            &[approve_confidential_account(
+                &account.pubkey(),
                 &mint.pubkey(),
                 &confidential_authority.pubkey(),
             )
-            .unwrap(),
-            approve_confidential_account(
-                &bob_account.pubkey(),
-                &mint.pubkey(),
-                &confidential_authority.pubkey(),
-            )
-            .unwrap(),
-        ],
-        &[&payer, &confidential_authority],
-    );
+            .unwrap()],
+            &[&payer, &confidential_authority],
+        );
+    }
 
     send(
         &client,
@@ -687,18 +709,22 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
     );
 
     // The verified context accounts are closed after the transfer to reclaim their rent.
-    let mut close_contexts = Vec::new();
     for proof_context in &confidential_transfer.proof_contexts {
         let context_pubkey = proof_context.context_account.pubkey();
-        close_contexts.push(close_context_state(
-            ContextStateInfo {
-                context_state_account: &context_pubkey,
-                context_state_authority: &alice_pubkey,
-            },
-            &payer.pubkey(),
-        ));
+        // Close one context per transaction so cleanup stays under the packet limit.
+        send(
+            &client,
+            &payer,
+            &[close_context_state(
+                ContextStateInfo {
+                    context_state_account: &context_pubkey,
+                    context_state_authority: &alice_pubkey,
+                },
+                &payer.pubkey(),
+            )],
+            &[&payer, &alice],
+        );
     }
-    send(&client, &payer, &close_contexts, &[&payer, &alice]);
 
     // The configured fee authority can decrypt the withheld fee amount.
     let bob_data = client.get_account(&bob_account.pubkey()).unwrap().data;
@@ -724,8 +750,57 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
         MINT_DECIMALS,
     )
     .unwrap();
+
+    // Export the real withdrawal proof bytes so they can be read by proof accounts.
+    let withdraw_accounts = AccountDirectory::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after Unix epoch")
+            .as_nanos(),
+    );
+    for (name, pubkey) in [
+        ("payer", payer.pubkey()),
+        ("mint", mint.pubkey()),
+        ("alice-token-account", alice_account.pubkey()),
+        ("bob-token-account", bob_account.pubkey()),
+    ] {
+        let account = client.get_account(&pubkey).unwrap();
+        write_account_file(
+            withdraw_accounts.path(),
+            name,
+            &pubkey,
+            account.lamports,
+            &account.data,
+            &account.owner,
+            account.executable,
+            account.rent_epoch,
+        );
+    }
+    for (index, proof_context) in withdraw.proof_contexts.iter().enumerate() {
+        let proof_data = &proof_context.verify_instruction.data[1..];
+        let proof_lamports = client
+            .get_minimum_balance_for_rent_exemption(proof_data.len())
+            .unwrap();
+        write_account_file(
+            withdraw_accounts.path(),
+            &format!("withdraw-proof-{index}"),
+            &proof_context.proof_account.pubkey(),
+            proof_lamports,
+            proof_data,
+            &solana_zk_sdk::zk_elgamal_proof_program::id(),
+            false,
+            0,
+        );
+    }
+
+    // Restart with proof accounts preloaded, keeping proof verification transactions small.
+    drop(validator);
+    let validator = LocalValidator::start_with_account_directory(Some(withdraw_accounts));
+    let client = validator.client();
+    let bob_pubkey = bob.pubkey();
     for proof_context in &withdraw.proof_contexts {
         let context_pubkey = proof_context.context_account.pubkey();
+        let proof_pubkey = proof_context.proof_account.pubkey();
         let context_rent = client
             .get_minimum_balance_for_rent_exemption(proof_context.account_space)
             .unwrap();
@@ -742,7 +817,16 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
             &[
                 ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
                 create_context,
-                proof_context.verify_instruction.clone(),
+                proof_context
+                    .proof_instruction_type
+                    .encode_verify_proof_from_account(
+                        Some(ContextStateInfo {
+                            context_state_account: &context_pubkey,
+                            context_state_authority: &bob_pubkey,
+                        }),
+                        &proof_pubkey,
+                        0,
+                    ),
             ],
             &[&payer, &proof_context.context_account],
         );
@@ -755,19 +839,22 @@ fn validator_confidential_accounts_require_approval_and_keep_transfer_fees() {
     );
 
     // Close the verification contexts after the withdrawal completes.
-    let bob_pubkey = bob.pubkey();
-    let mut withdraw_context_closures = Vec::new();
     for proof_context in &withdraw.proof_contexts {
         let context_pubkey = proof_context.context_account.pubkey();
-        withdraw_context_closures.push(close_context_state(
-            ContextStateInfo {
-                context_state_account: &context_pubkey,
-                context_state_authority: &bob_pubkey,
-            },
-            &payer.pubkey(),
-        ));
+        // Close one context per transaction so withdrawal cleanup stays small too.
+        send(
+            &client,
+            &payer,
+            &[close_context_state(
+                ContextStateInfo {
+                    context_state_account: &context_pubkey,
+                    context_state_authority: &bob_pubkey,
+                },
+                &payer.pubkey(),
+            )],
+            &[&payer, &bob],
+        );
     }
-    send(&client, &payer, &withdraw_context_closures, &[&payer, &bob]);
 
     let alice_data = client.get_account(&alice_account.pubkey()).unwrap().data;
     let bob_data = client.get_account(&bob_account.pubkey()).unwrap().data;
